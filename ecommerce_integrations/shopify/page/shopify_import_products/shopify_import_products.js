@@ -135,6 +135,10 @@ shopify.ProductImporter = class {
                 <div class="col-lg-8 d-flex align-items-stretch">
                     <div class="card border-0 shadow-sm p-3 mb-3 w-100 rounded-sm" style="background-color: var(--card-bg)">
                         <h5 class="border-bottom pb-2">Products in Shopify</h5>
+                        <div class="ml-1 row mb-2">
+                            <input class="form-control col-sm-6" id="search" style="width: 40%" placeholder="${__("Shopify Product ID")}">
+                            <button type="button" id="btn-search" class="ml-3 col-sm-4 btn btn-primary py-2">${__("Search")}</button>
+                        </div>
                         <div id="shopify-product-list">
                             <div class="text-center">Loading...</div>
                         </div>
@@ -215,12 +219,12 @@ shopify.ProductImporter = class {
 					name: "ID",
 					align: "left",
 					editable: false,
-					focusable: false,
+					focusable: true,
 				},
 				{
 					name: "Name",
 					editable: false,
-					focusable: false,
+					focusable: true,
 				},
 				{
 					name: "SKUs",
@@ -262,23 +266,35 @@ shopify.ProductImporter = class {
 			this.nextUrl = nextUrl;
 			this.prevUrl = prevUrl;
 
-			const shopifyProducts = products.map((product) => ({
-				// 'Image': product.image && product.image.src && `<img style="height: 50px" src="${product.image.src}">`,
-				ID: product.id,
-				Name: product.title,
-				SKUs:
-					product.variants &&
-					product.variants.map((a) => `${a.sku}`).join(", "),
-				Status: this.getProductSyncStatus(product.synced),
-				Action: !product.synced
-					? `<button type="button" class="btn btn-default btn-xs btn-sync mx-2" data-product="${product.id}"> Sync </button>`
-					: `<button type="button" class="btn btn-default btn-xs btn-resync mx-2" data-product="${product.id}"> Re-sync </button>`,
-			}));
-
-			return shopifyProducts;
+			return products.map((product) => this.toTableRow(product));
 		} catch (error) {
 			frappe.throw(__("Error fetching products."));
 		}
+	}
+
+	// CitrusLeaf: search one product by its Shopify ID
+	async fetchShopifyProductById(id) {
+		const {
+			message: { products },
+		} = await frappe.call({
+			method: "ecommerce_integrations.shopify.page.shopify_import_products.shopify_import_products.get_shopify_product_by_id",
+			type: "GET",
+			args: { id, shopify_account: this.shopifyAccount },
+		});
+		return products.map((product) => this.toTableRow(product));
+	}
+
+	toTableRow(product) {
+		return {
+			// 'Image': product.image && product.image.src && `<img style="height: 50px" src="${product.image.src}">`,
+			ID: product.id,
+			Name: product.title,
+			SKUs: product.variants && product.variants.map((a) => `${a.sku}`).join(", "),
+			Status: this.getProductSyncStatus(product.synced),
+			Action: !product.synced
+				? `<button type="button" class="btn btn-default btn-xs btn-sync mx-2" data-product="${product.id}"> Sync </button>`
+				: `<button type="button" class="btn btn-default btn-xs btn-resync mx-2" data-product="${product.id}"> Re-sync </button>`,
+		};
 	}
 
 	getProductSyncStatus(status) {
@@ -288,6 +304,12 @@ shopify.ProductImporter = class {
 	}
 
 	listen() {
+		this.wrapper.on("click", "#btn-search", () => {
+			const id = this.wrapper.find("#search").val().trim();
+			if (!id) return;
+			this.fetchShopifyProductById(id).then((rows) => this.shopifyProductTable.refresh(rows));
+		});
+
 		// sync a product from table
 		this.wrapper.on("click", ".btn-sync", (e) => {
 			const _this = $(e.currentTarget);

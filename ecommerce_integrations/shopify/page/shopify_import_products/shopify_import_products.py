@@ -35,6 +35,26 @@ def get_shopify_products(from_: str | None = None, shopify_account: str | None =
 	return shopify_products
 
 
+@frappe.whitelist(methods=["GET"])
+def get_shopify_product_by_id(id: str, shopify_account: str | None = None):
+	"""CitrusLeaf: look up one Shopify product by its ID, for the search box."""
+	shopify_account = _get_account(shopify_account)
+	product = _fetch_product_by_id_from_shopify(id, shopify_account=shopify_account)
+
+	products = []
+	if product:
+		d = product.to_dict()
+		d["synced"] = is_synced(product.id, shopify_account)
+		products.append(d)
+
+	return {"products": products}
+
+
+@temp_shopify_session
+def _fetch_product_by_id_from_shopify(id, shopify_account: str | None = None):
+	return Product.find(id)
+
+
 def fetch_all_products(from_=None, shopify_account: str | None = None):
 	# format shopify collection for datatable
 

@@ -67,11 +67,11 @@ class ShopifyProduct:
 		)
 
 	def sync_product(self):
-		if not self.is_synced():
-			with shopify_session(self.setting):
-				shopify_product = Product.find(self.product_id)
-				product_dict = shopify_product.to_dict()
-				self._make_item(product_dict)
+		# CitrusLeaf: always re-sync, so Shopify changes reach the ERPNext Item
+		with shopify_session(self.setting):
+			shopify_product = Product.find(self.product_id)
+			product_dict = shopify_product.to_dict()
+			self._make_item(product_dict)
 
 	def _make_item(self, product_dict):
 		_add_weight_details(product_dict)
@@ -226,33 +226,43 @@ class ShopifyProduct:
 			"sku": product_dict.get("sku") or _get_sku(product_dict),
 			"default_warehouse": warehouse,
 			"image": _get_item_image(product_dict),
+			"image_url": _get_item_image(product_dict),
 			"weight_uom": WEIGHT_TO_ERPNEXT_UOM_MAP[product_dict.get("weight_unit")],
 			"weight_per_unit": product_dict.get("weight"),
 			"default_supplier": self._get_supplier(product_dict),
 		}
 
+		if variant_of:
+			# CitrusLeaf: variants show the template's image
+			template_image = frappe.db.get_value("Item", variant_of, "image")
+			item_dict["image"] = item_dict["image_url"] = template_image
+
 		integration_item_code = product_dict["id"]  # shopify product_id
 		variant_id = product_dict.get("variant_id", "")  # shopify variant_id if has variants
 		sku = item_dict["sku"]
 
-		if not _match_sku_and_link_item(
-			item_dict,
-			integration_item_code,
-			variant_id,
-			self.setting.name,
-			variant_of=variant_of,
-			has_variant=has_variant,
-		):
-			ecommerce_item.create_ecommerce_item(
-				MODULE_NAME,
-				integration_item_code,
+		try:
+			if not _match_sku_and_link_item(
 				item_dict,
-				variant_id=variant_id,
-				sku=sku,
+				integration_item_code,
+				variant_id,
+				self.setting.name,
 				variant_of=variant_of,
-				has_variants=has_variant,
-				ecommerce_item_fields=self.account_filters,
-			)
+				has_variant=has_variant,
+			):
+				ecommerce_item.create_ecommerce_item(
+					MODULE_NAME,
+					integration_item_code,
+					item_dict,
+					variant_id=variant_id,
+					sku=sku,
+					variant_of=variant_of,
+					has_variants=has_variant,
+					ecommerce_item_fields=self.account_filters,
+				)
+		except Exception:
+			# CitrusLeaf: one bad product must not stop the rest of the sync
+			frappe.log_error(title=f"Shopify item sync failed: {integration_item_code}")
 
 	def _create_item_variants(self, product_dict, warehouse, attributes):
 		template_item = ecommerce_item.get_erpnext_item(
@@ -414,12 +424,15 @@ def create_items_if_not_exist(order, shopify_account):
 	"""Using shopify order, sync all items that are not already synced."""
 	for item in order.get("line_items", []):
 		product_id = item["product_id"]
+		if not product_id:
+			# CitrusLeaf: custom line items have no Shopify product
+			continue
 		variant_id = item.get("variant_id")
 		sku = item.get("sku")
 		product = ShopifyProduct(product_id, variant_id=variant_id, sku=sku, shopify_account=shopify_account)
 
-		if not product.is_synced():
-			product.sync_product()
+		# CitrusLeaf: re-sync every ordered product, not only new ones
+		product.sync_product()
 
 
 def get_item_code(shopify_item, shopify_account=None):

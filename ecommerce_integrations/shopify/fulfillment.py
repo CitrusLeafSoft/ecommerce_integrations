@@ -54,7 +54,8 @@ def create_delivery_note(shopify_order, setting, so):
 			dn.flags.ignore_mandatory = True
 			copy_item_wise_tax_details(dn, so.name)
 			dn.save()
-			dn.submit()
+			# CitrusLeaf: keep Shopify Delivery Notes as drafts
+			# dn.submit()
 
 			if shopify_order.get("note"):
 				dn.add_comment(text=f"Order Note: {shopify_order.get('note')}")

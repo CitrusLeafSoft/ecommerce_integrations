@@ -50,6 +50,7 @@ class ShopifyCustomer(EcommerceCustomer):
 		email: str | None = None,
 	) -> None:
 		"""Create customer address(es) using Customer dict provided by shopify."""
+		_ensure_country_exists(shopify_address.get("country"))
 		address_fields = _map_address_fields(shopify_address, customer_name, address_type, email)
 		super().create_customer_address(address_fields)
 
@@ -126,3 +127,10 @@ def _map_address_fields(shopify_address, customer_name, address_type, email):
 		address_fields["phone"] = phone
 
 	return address_fields
+
+
+def _ensure_country_exists(country: str | None) -> None:
+	"""CitrusLeaf: create a Country that Shopify sends but ERPNext does not have."""
+	if not country or frappe.db.exists("Country", country):
+		return
+	frappe.get_doc({"doctype": "Country", "country_name": country}).insert(ignore_permissions=True)

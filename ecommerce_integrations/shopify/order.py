@@ -135,7 +135,8 @@ def create_sales_order(shopify_order, setting, company=None):
 		so.flags.shopiy_order_json = json.dumps(shopify_order)
 		set_item_wise_tax_details(so)
 		so.save(ignore_permissions=True)
-		so.submit()
+		# CitrusLeaf: keep Shopify Sales Orders as drafts
+		# so.submit()
 
 		if shopify_order.get("note"):
 			so.add_comment(text=f"Order Note: {shopify_order.get('note')}")
@@ -152,7 +153,8 @@ def get_order_items(order_items, setting, delivery_date, taxes_inclusive):
 	product_not_exists = []
 
 	for shopify_item in order_items:
-		if not shopify_item.get("product_exists"):
+		# CitrusLeaf: "Customization" line items have no Shopify product
+		if not shopify_item.get("product_exists") and shopify_item.get("title") != "Customization":
 			all_product_exists = False
 			product_not_exists.append(
 				{"title": shopify_item.get("title"), ORDER_ID_FIELD: shopify_item.get("id")}
@@ -166,9 +168,10 @@ def get_order_items(order_items, setting, delivery_date, taxes_inclusive):
 			is_free_item = flt(rate) <= 0
 			items.append(
 				{
-					"item_code": item_code,
+					"item_code": item_code or shopify_item.get("title"),
 					"item_name": shopify_item.get("name"),
 					"rate": rate,
+					"custom_tax_inclusive_rate": _get_item_tax_inclusive_price(shopify_item),
 					"is_free_item": 1 if is_free_item else 0,
 					"discount_percentage": 100 if is_free_item else 0,
 					"delivery_date": delivery_date,
@@ -184,6 +187,13 @@ def get_order_items(order_items, setting, delivery_date, taxes_inclusive):
 			items = []
 
 	return items
+
+
+def _get_item_tax_inclusive_price(line_item) -> float:
+	"""CitrusLeaf: unit price after line item discounts, with taxes still included."""
+	price = flt(line_item.get("price"))
+	qty = cint(line_item.get("quantity"))
+	return price - (_get_total_discount(line_item) / qty)
 
 
 def _get_item_price(line_item, taxes_inclusive: bool) -> float:

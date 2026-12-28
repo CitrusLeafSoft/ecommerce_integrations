@@ -155,9 +155,6 @@ def create_ecommerce_item(
 	# SKU not allowed for template items
 	sku = cstr(sku) if not has_variants else None
 
-	if is_synced(integration, integration_item_code, variant_id, sku, filters=ecommerce_item_fields):
-		return
-
 	# crete default item
 	item = {
 		"doctype": "Item",
@@ -168,23 +165,51 @@ def create_ecommerce_item(
 
 	item.update(item_dict)
 
-	new_item = frappe.get_doc(item)
-	new_item.flags.from_integration = True
-	new_item.insert(ignore_permissions=True, ignore_mandatory=True)
+	new_item = _upsert_item(item)
+
+	# CitrusLeaf: re-sync updates an existing Ecommerce Item instead of skipping it
+	ecommerce_item_values = {
+		"integration": integration,
+		"has_variants": has_variants,
+		"variant_id": cstr(variant_id),
+		"variant_of": cstr(variant_of),
+		"sku": sku,
+		"item_synced_on": now(),
+		**(ecommerce_item_fields or {}),
+	}
+	existing = frappe.db.get_value(
+		"Ecommerce Item",
+		{"erpnext_item_code": new_item.name, "integration": integration, **(ecommerce_item_fields or {})},
+		"name",
+	)
+	if existing:
+		ecommerce_item = frappe.get_doc("Ecommerce Item", existing)
+		ecommerce_item.update(ecommerce_item_values)
+		ecommerce_item.save(ignore_permissions=True)
+		return
 
 	ecommerce_item = frappe.get_doc(
 		{
 			"doctype": "Ecommerce Item",
-			"integration": integration,
 			"erpnext_item_code": new_item.name,
 			"integration_item_code": integration_item_code,
-			"has_variants": has_variants,
-			"variant_id": cstr(variant_id),
-			"variant_of": cstr(variant_of),
-			"sku": sku,
-			"item_synced_on": now(),
-			**(ecommerce_item_fields or {}),
+			**ecommerce_item_values,
 		}
 	)
-
 	ecommerce_item.insert()
+
+
+def _upsert_item(item: dict):
+	"""CitrusLeaf: update the Item if it already exists, otherwise insert it."""
+	item_code = item.get("item_code")
+	if item_code and frappe.db.exists("Item", item_code):
+		existing_item = frappe.get_doc("Item", item_code)
+		existing_item.update({k: v for k, v in item.items() if k not in ("item_code", "doctype")})
+		existing_item.flags.from_integration = True
+		existing_item.save(ignore_permissions=True)
+		return existing_item
+
+	new_item = frappe.get_doc(item)
+	new_item.flags.from_integration = True
+	new_item.insert(ignore_permissions=True, ignore_mandatory=True)
+	return new_item
