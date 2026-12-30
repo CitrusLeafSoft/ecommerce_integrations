@@ -90,13 +90,15 @@ def _split_amount(amount, count):
 	return [share] * (count - 1) + [flt(amount - share * (count - 1), 2)]
 
 
-def copy_item_wise_tax_details(target, source_name):
-	"""Rebuild item-wise tax on a doc mapped from a Sales Order (SI/DN); the SO->SI mapper drops it."""
+def copy_item_wise_tax_details(target, source_name, source_doctype="Sales Order"):
+	"""Rebuild item-wise tax on a doc mapped from a Sales Order (SI/DN); the SO->SI mapper drops it.
+
+	With the target's own doctype and name, rebuilds it from the rows the doc has stored."""
 
 	if not target.meta.get_field("item_wise_tax_details"):
 		return
 
-	source = frappe.get_doc("Sales Order", source_name)
+	source = frappe.get_doc(source_doctype, source_name)
 	item_code_by_row = {row.name: row.item_code for row in source.items}
 
 	# {source tax row -> {item_code: [rate, amount]}}, keeping each row's own breakup

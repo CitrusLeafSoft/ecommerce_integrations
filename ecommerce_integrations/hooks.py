@@ -116,6 +116,7 @@ doc_events = {
 		],
 	},
 	"Sales Order": {
+		"before_validate": "ecommerce_integrations.shopify.order.restore_item_wise_tax_details",
 		"on_update_after_submit": "ecommerce_integrations.unicommerce.order.update_shipping_info",
 		"on_cancel": "ecommerce_integrations.unicommerce.status_updater.ignore_pick_list_on_sales_order_cancel",
 	},
@@ -126,7 +127,11 @@ doc_events = {
 	},
 	"Item Price": {"on_change": "ecommerce_integrations.utils.price_list.discard_item_prices"},
 	"Pick List": {"validate": "ecommerce_integrations.unicommerce.pick_list.validate"},
+	"Delivery Note": {
+		"before_validate": "ecommerce_integrations.shopify.order.restore_item_wise_tax_details",
+	},
 	"Sales Invoice": {
+		"before_validate": "ecommerce_integrations.shopify.order.restore_item_wise_tax_details",
 		"on_submit": "ecommerce_integrations.unicommerce.invoice.on_submit",
 		"on_cancel": "ecommerce_integrations.unicommerce.invoice.on_cancel",
 	},

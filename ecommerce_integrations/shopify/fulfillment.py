@@ -42,7 +42,8 @@ def create_delivery_note(shopify_order, setting, so):
 			and so.docstatus == 1
 		):
 			dn = make_delivery_note(so.name)
-			setattr(dn, ORDER_ID_FIELD, fulfillment.get("order_id"))
+			# the order API leaves order_id out of fulfillments; webhooks send it
+			setattr(dn, ORDER_ID_FIELD, cstr(fulfillment.get("order_id") or shopify_order.get("id")))
 			setattr(dn, ORDER_NUMBER_FIELD, shopify_order.get("name"))
 			setattr(dn, FULLFILLMENT_ID_FIELD, fulfillment.get("id"))
 			dn.set_posting_time = 1

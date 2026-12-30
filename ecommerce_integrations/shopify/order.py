@@ -27,6 +27,7 @@ from ecommerce_integrations.shopify.utils import (
 from ecommerce_integrations.utils.price_list import get_dummy_price_list
 from ecommerce_integrations.utils.taxation import (
 	ITEM_WISE_TAX_KEY,
+	copy_item_wise_tax_details,
 	get_dummy_tax_category,
 	set_item_wise_tax_details,
 )
@@ -141,6 +142,9 @@ def create_sales_order(shopify_order, setting, company=None):
 		if shopify_order.get("note"):
 			so.add_comment(text=f"Order Note: {shopify_order.get('note')}")
 
+		if discount_codes := _get_discount_codes_comment(shopify_order):
+			so.add_comment(text=f"Shopify discount code: {discount_codes}")
+
 	else:
 		so = frappe.get_doc("Sales Order", so)
 
@@ -164,16 +168,23 @@ def get_order_items(order_items, setting, delivery_date, taxes_inclusive):
 		if all_product_exists:
 			item_code = get_item_code(shopify_item, setting)
 			rate = _get_item_price(shopify_item, taxes_inclusive)
+			# CitrusLeaf: show the Shopify discount in the item's standard discount fields
+			unit_discount = _get_total_discount(shopify_item) / cint(shopify_item.get("quantity"))
+			price_list_rate = flt(rate) + unit_discount
 			# 100% discount forces the rate to 0; a bare 0 rate gets back-filled from the price list
 			is_free_item = flt(rate) <= 0
 			items.append(
 				{
 					"item_code": item_code or shopify_item.get("title"),
 					"item_name": shopify_item.get("name"),
+					"price_list_rate": price_list_rate,
+					"discount_amount": price_list_rate if is_free_item else unit_discount,
 					"rate": rate,
 					"custom_tax_inclusive_rate": _get_item_tax_inclusive_price(shopify_item),
 					"is_free_item": 1 if is_free_item else 0,
-					"discount_percentage": 100 if is_free_item else 0,
+					"discount_percentage": (
+						100 if is_free_item else _get_discount_percentage(unit_discount, price_list_rate)
+					),
 					"delivery_date": delivery_date,
 					"qty": shopify_item.get("quantity"),
 					"stock_uom": shopify_item.get("uom") or "Nos",
@@ -213,6 +224,31 @@ def _get_item_price(line_item, taxes_inclusive: bool) -> float:
 	return price - (total_taxes + total_discount) / qty
 
 
+def _get_discount_percentage(unit_discount: float, price_list_rate: float) -> float:
+	if not unit_discount or not price_list_rate:
+		return 0
+	return flt(unit_discount / price_list_rate * 100, 6)
+
+
+def _get_discount_codes_comment(shopify_order) -> str:
+	"""CitrusLeaf: the discount codes used on the order, e.g. "12345 (10% off, ₹120.00)"."""
+	codes = []
+	for discount in shopify_order.get("discount_codes") or []:
+		value_type = "%" if discount.get("type") == "percentage" else ""
+		application = next(
+			(
+				d
+				for d in shopify_order.get("discount_applications") or []
+				if d.get("code") == discount.get("code")
+			),
+			{},
+		)
+		value = f"{flt(application.get('value')):g}{value_type} off, " if application.get("value") else ""
+		codes.append(f"{discount.get('code')} ({value}{flt(discount.get('amount')):.2f})")
+
+	return ", ".join(codes)
+
+
 def _get_total_discount(line_item) -> float:
 	discount_allocations = line_item.get("discount_allocations") or []
 	return sum(flt(discount.get("amount")) for discount in discount_allocations)
@@ -221,10 +257,11 @@ def _get_total_discount(line_item) -> float:
 def get_order_taxes(shopify_order, setting, items):
 	taxes = []
 	line_items = shopify_order.get("line_items")
+	inter_state = _is_inter_state_supply(shopify_order, setting)
 
 	for line_item in line_items:
 		item_code = get_item_code(line_item, setting)
-		for tax in line_item.get("tax_lines"):
+		for tax in _split_gst_by_supply(line_item.get("tax_lines"), inter_state):
 			taxes.append(
 				{
 					"charge_type": "Actual",
@@ -247,6 +284,7 @@ def get_order_taxes(shopify_order, setting, items):
 		setting,
 		items,
 		taxes_inclusive=shopify_order.get("taxes_included"),
+		inter_state=inter_state,
 	)
 
 	if cint(setting.consolidate_taxes):
@@ -309,7 +347,9 @@ def get_tax_account_description(tax, setting):
 	return tax_description
 
 
-def update_taxes_with_shipping_lines(taxes, shipping_lines, setting, items, taxes_inclusive=False):
+def update_taxes_with_shipping_lines(
+	taxes, shipping_lines, setting, items, taxes_inclusive=False, inter_state=None
+):
 	"""Shipping lines represents the shipping details,
 	each such shipping detail consists of a list of tax_lines"""
 	shipping_as_item = cint(setting.add_shipping_as_item) and setting.shipping_item
@@ -350,7 +390,7 @@ def update_taxes_with_shipping_lines(taxes, shipping_lines, setting, items, taxe
 					}
 				)
 
-		for tax in shipping_charge.get("tax_lines"):
+		for tax in _split_gst_by_supply(shipping_charge.get("tax_lines"), inter_state):
 			taxes.append(
 				{
 					"charge_type": "Actual",
@@ -369,6 +409,102 @@ def update_taxes_with_shipping_lines(taxes, shipping_lines, setting, items, taxe
 					"dont_recompute_tax": 1,
 				}
 			)
+
+
+def _is_inter_state_supply(shopify_order, setting) -> bool | None:
+	"""CitrusLeaf: whether the order ships to another state than the company's.
+
+	Orders to another country count as inter-state (IGST). None when a state is not known:
+	the order then keeps the GST lines Shopify sent.
+	"""
+	address = shopify_order.get("shipping_address") or shopify_order.get("billing_address") or {}
+	country_code = cstr(address.get("country_code")).upper()
+	if country_code and country_code != "IN":
+		return True
+
+	customer_state = _normalise_state(address.get("province"))
+	company_state = _normalise_state(_get_company_state(setting.company))
+	if not customer_state or not company_state:
+		return None
+
+	return customer_state != company_state
+
+
+def _get_company_state(company) -> str | None:
+	from erpnext.setup.doctype.company.company import get_default_company_address
+
+	address = get_default_company_address(company)
+	if not address:
+		return None
+
+	gst_state, state = frappe.db.get_value("Address", address, ["gst_state", "state"])
+	return gst_state or state
+
+
+def _normalise_state(state) -> str:
+	return " ".join(cstr(state).lower().replace("&", "and").split())
+
+
+def _split_gst_by_supply(tax_lines, inter_state: bool | None) -> list[dict]:
+	"""CitrusLeaf: regroup the GST Shopify charged on one line by place of supply.
+
+	Shopify may send any of CGST, SGST or IGST whatever the address. The total GST it
+	charged is kept: within the state it becomes CGST and SGST, half each, otherwise IGST.
+	Other taxes pass through unchanged.
+	"""
+	tax_lines = tax_lines or []
+	if inter_state is None:
+		return tax_lines
+
+	gst_lines = [tax for tax in tax_lines if "GST" in cstr(tax.get("title")).upper()]
+	if not gst_lines:
+		return tax_lines
+
+	other_lines = [tax for tax in tax_lines if tax not in gst_lines]
+	rate = sum(flt(tax.get("rate")) for tax in gst_lines)
+	amount = flt(sum(flt(tax.get("price")) for tax in gst_lines), 2)
+
+	if inter_state:
+		return [*other_lines, {"title": "IGST", "rate": rate, "price": amount}]
+
+	cgst_amount = flt(amount / 2, 2)
+	return [
+		*other_lines,
+		{"title": "CGST", "rate": rate / 2, "price": cgst_amount},
+		{"title": "SGST", "rate": rate / 2, "price": flt(amount - cgst_amount, 2)},
+	]
+
+
+def restore_item_wise_tax_details(doc, method=None):
+	"""CitrusLeaf: keep the GST split of Shopify Sales Orders, Sales Invoices and Delivery
+	Notes on save and submit.
+
+	ERPNext keeps the item-wise split of "do not recompute" tax rows only in memory: a doc
+	loaded again (to submit it, or to save an edit) loses it, and a Sales Invoice or
+	Delivery Note made by hand from a Sales Order never gets it. India Compliance then sees
+	no GST on the items. Rebuild it from the doc's own stored rows, or for a new doc from
+	its Sales Order.
+	"""
+	if not doc.get(ORDER_ID_FIELD) or doc.get("_item_wise_tax_details"):
+		return
+
+	if not any(tax.get("dont_recompute_tax") for tax in doc.get("taxes") or []):
+		return
+
+	if not doc.is_new():
+		copy_item_wise_tax_details(doc, doc.name, doc.doctype)
+		return
+
+	sales_order = next(
+		(
+			row.get("sales_order") or row.get("against_sales_order")
+			for row in doc.get("items")
+			if row.get("sales_order") or row.get("against_sales_order")
+		),
+		None,
+	)
+	if sales_order:
+		copy_item_wise_tax_details(doc, sales_order)
 
 
 def get_sales_order(order_id):
