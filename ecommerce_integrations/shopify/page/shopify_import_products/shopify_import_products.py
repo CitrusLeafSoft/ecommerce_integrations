@@ -3,6 +3,7 @@ from time import process_time
 import frappe
 from frappe import _
 from frappe.exceptions import UniqueValidationError
+from pyactiveresource.connection import ResourceNotFound
 from shopify.resources import Product
 
 from ecommerce_integrations.ecommerce_integrations.doctype.ecommerce_item import ecommerce_item
@@ -39,7 +40,9 @@ def get_shopify_products(from_: str | None = None, shopify_account: str | None =
 def get_shopify_product_by_id(id: str, shopify_account: str | None = None):
 	"""CitrusLeaf: look up one Shopify product by its ID, for the search box."""
 	shopify_account = _get_account(shopify_account)
-	product = _fetch_product_by_id_from_shopify(id, shopify_account=shopify_account)
+	id = (id or "").strip()
+	# a product ID is a number: Shopify refuses anything else
+	product = _fetch_product_by_id_from_shopify(id, shopify_account=shopify_account) if id.isdigit() else None
 
 	products = []
 	if product:
@@ -52,7 +55,11 @@ def get_shopify_product_by_id(id: str, shopify_account: str | None = None):
 
 @temp_shopify_session
 def _fetch_product_by_id_from_shopify(id, shopify_account: str | None = None):
-	return Product.find(id)
+	try:
+		return Product.find(id)
+	except ResourceNotFound:
+		# no such product: the search shows an empty table
+		return None
 
 
 def fetch_all_products(from_=None, shopify_account: str | None = None):

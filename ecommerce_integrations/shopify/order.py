@@ -111,7 +111,7 @@ def create_sales_order(shopify_order, setting, company=None):
 
 			return ""
 
-		taxes = get_order_taxes(shopify_order, setting, items)
+		taxes = get_order_taxes(shopify_order, setting, items, customer=customer)
 		so = frappe.get_doc(
 			{
 				"doctype": "Sales Order",
@@ -254,10 +254,10 @@ def _get_total_discount(line_item) -> float:
 	return sum(flt(discount.get("amount")) for discount in discount_allocations)
 
 
-def get_order_taxes(shopify_order, setting, items):
+def get_order_taxes(shopify_order, setting, items, customer=None):
 	taxes = []
 	line_items = shopify_order.get("line_items")
-	inter_state = _is_inter_state_supply(shopify_order, setting)
+	inter_state = _is_inter_state_supply(shopify_order, setting, customer)
 
 	for line_item in line_items:
 		item_code = get_item_code(line_item, setting)
@@ -411,23 +411,43 @@ def update_taxes_with_shipping_lines(
 			)
 
 
-def _is_inter_state_supply(shopify_order, setting) -> bool | None:
+def _is_inter_state_supply(shopify_order, setting, customer=None) -> bool | None:
 	"""CitrusLeaf: whether the order ships to another state than the company's.
 
-	Orders to another country count as inter-state (IGST). None when a state is not known:
-	the order then keeps the GST lines Shopify sent.
+	An order with no address, such as one that gets the account's default customer, uses
+	the default address of the Sales Order's customer, as ERPNext does. Orders to another
+	country count as inter-state (IGST). None when a state is not known: the order then
+	keeps the GST lines Shopify sent.
 	"""
-	address = shopify_order.get("shipping_address") or shopify_order.get("billing_address") or {}
-	country_code = cstr(address.get("country_code")).upper()
+	address = shopify_order.get("shipping_address") or shopify_order.get("billing_address")
+	if address:
+		country_code = cstr(address.get("country_code")).upper()
+		state = address.get("province")
+	else:
+		country_code, state = _get_customer_country_and_state(customer)
+
 	if country_code and country_code != "IN":
 		return True
 
-	customer_state = _normalise_state(address.get("province"))
+	customer_state = _normalise_state(state)
 	company_state = _normalise_state(_get_company_state(setting.company))
 	if not customer_state or not company_state:
 		return None
 
 	return customer_state != company_state
+
+
+def _get_customer_country_and_state(customer) -> tuple[str, str | None]:
+	"""Country code and state of the customer's default address."""
+	from frappe.contacts.doctype.address.address import get_default_address
+
+	address = get_default_address("Customer", customer) if customer else None
+	if not address:
+		return "", None
+
+	country, gst_state, state = frappe.db.get_value("Address", address, ["country", "gst_state", "state"])
+	country_code = cstr(frappe.db.get_value("Country", country, "code")).upper()
+	return country_code, gst_state or state
 
 
 def _get_company_state(company) -> str | None:
